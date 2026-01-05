@@ -1,0 +1,9 @@
+# Exemplo de configuração
+# Copie este conteúdo para um arquivo .env na raiz do projeto
+
+GEMINI_API_KEY=sua_chave_aqui
+
+# Ou configure como variável de ambiente:
+# Windows PowerShell: $env:GEMINI_API_KEY="sua_chave_aqui"
+# Linux/Mac: export GEMINI_API_KEY="sua_chave_aqui"
+

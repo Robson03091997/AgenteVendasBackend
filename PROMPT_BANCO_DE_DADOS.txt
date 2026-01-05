@@ -1,0 +1,680 @@
+================================================================================
+                    PROMPT: ESTRUTURAÇÃO DO BANCO DE DADOS
+                    Sistema de Agente de Vendas - Future English
+================================================================================
+
+OBJETIVO:
+Implementar um banco de dados SQLite com Prisma ORM para persistir todos os 
+dados do sistema de agente de vendas, incluindo planos, cupons, usuários, 
+conversas do WhatsApp e histórico de interações.
+
+================================================================================
+                         STACK TECNOLÓGICA
+================================================================================
+
+- Banco de Dados: SQLite (arquivo local, fácil deploy)
+- ORM: Prisma (type-safe, schema declarativo, migrations automáticas)
+- Backend: Python/FastAPI (integração via prisma-client-py)
+- Ambiente: Docker-ready
+
+================================================================================
+                         ARQUITETURA DO BANCO
+================================================================================
+
+O banco de dados deve seguir os princípios:
+
+1. NORMALIZAÇÃO: Dados organizados em tabelas relacionadas
+2. INTEGRIDADE REFERENCIAL: Foreign keys para manter consistência
+3. AUDITORIA: Timestamps de criação e atualização em todas as tabelas
+4. SOFT DELETE: Flag "deletado" para não perder histórico
+5. ÍNDICES: Para otimizar queries frequentes
+
+================================================================================
+                         SCHEMA PRISMA (schema.prisma)
+================================================================================
+
+// ============================================================================
+// CONFIGURAÇÃO DO PRISMA
+// ============================================================================
+
+generator client {
+  provider             = "prisma-client-py"
+  interface            = "asyncio"
+  recursive_type_depth = 5
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum TipoPlano {
+  INDIVIDUAL
+  COMPARTILHADO
+}
+
+enum FormaPagamento {
+  MENSAL
+  ANUAL
+}
+
+enum FaixaEtaria {
+  CRIANCA
+  ADOLESCENTE
+  ADULTO
+  IDOSO
+  TODAS
+}
+
+enum NivelIngles {
+  INICIANTE
+  BASICO
+  INTERMEDIARIO
+  AVANCADO
+  FLUENTE
+  TODOS
+}
+
+enum TipoDesconto {
+  PERCENTUAL
+  VALOR_FIXO
+}
+
+enum AplicavelA {
+  TODOS_PLANOS
+  PLANO_ESPECIFICO
+  CATEGORIA
+}
+
+enum StatusLead {
+  NOVO
+  CONTATO_INICIAL
+  INTERESSADO
+  NEGOCIANDO
+  CONVERTIDO
+  PERDIDO
+  INATIVO
+}
+
+enum TemperaturaLead {
+  FRIO
+  MORNO
+  QUENTE
+}
+
+enum TipoMensagem {
+  TEXTO
+  IMAGEM
+  AUDIO
+  VIDEO
+  DOCUMENTO
+  LOCALIZACAO
+  CONTATO
+  STICKER
+}
+
+enum DirecaoMensagem {
+  ENTRADA    // Cliente -> Agente
+  SAIDA      // Agente -> Cliente
+}
+
+enum StatusMensagem {
+  ENVIADA
+  ENTREGUE
+  LIDA
+  FALHOU
+}
+
+enum RoleUsuario {
+  ADMIN
+  GERENTE
+  ATENDENTE
+  AGENTE_IA
+}
+
+// ============================================================================
+// TABELAS DE USUÁRIOS E AUTENTICAÇÃO
+// ============================================================================
+
+model Usuario {
+  id            String        @id @default(uuid())
+  email         String        @unique
+  nome          String
+  senhaHash     String
+  role          RoleUsuario   @default(ATENDENTE)
+  ativo         Boolean       @default(true)
+  ultimoLogin   DateTime?
+  criadoEm      DateTime      @default(now())
+  atualizadoEm  DateTime      @updatedAt
+  deletadoEm    DateTime?
+  
+  // Relacionamentos
+  sessoes       Sessao[]
+  atividades    Atividade[]
+  conversasAtribuidas Conversa[] @relation("AtribuidoA")
+  
+  @@index([email])
+  @@index([role])
+}
+
+model Sessao {
+  id            String    @id @default(uuid())
+  usuarioId     String
+  token         String    @unique
+  expiracaoEm   DateTime
+  ipAddress     String?
+  userAgent     String?
+  criadoEm      DateTime  @default(now())
+  
+  // Relacionamentos
+  usuario       Usuario   @relation(fields: [usuarioId], references: [id])
+  
+  @@index([token])
+  @@index([usuarioId])
+}
+
+// ============================================================================
+// TABELAS DE PLANOS
+// ============================================================================
+
+model Plano {
+  id                    String         @id @default(uuid())
+  nome                  String
+  tipo                  TipoPlano
+  numeroPessoasPorAula  Int
+  formaPagamento        FormaPagamento @default(MENSAL)
+  faixaEtaria           FaixaEtaria
+  nivelIngles           NivelIngles
+  valorMensal           Float
+  valorAnual            Float
+  descricao             String?
+  ativo                 Boolean        @default(true)
+  criadoEm              DateTime       @default(now())
+  atualizadoEm          DateTime       @updatedAt
+  deletadoEm            DateTime?
+  
+  // Relacionamentos
+  cuponsAplicaveis      CupomPlano[]
+  matriculas            Matricula[]
+  
+  @@index([tipo])
+  @@index([ativo])
+  @@index([faixaEtaria])
+  @@index([nivelIngles])
+}
+
+// ============================================================================
+// TABELAS DE CUPONS
+// ============================================================================
+
+model Cupom {
+  id              String        @id @default(uuid())
+  codigo          String        @unique
+  tipoDesconto    TipoDesconto
+  valorDesconto   Float
+  valorMinimo     Float         @default(0)
+  valorMaximo     Float?
+  usosMaximos     Int?
+  usosAtuais      Int           @default(0)
+  validoDe        DateTime
+  validoAte       DateTime
+  aplicavelA      AplicavelA    @default(TODOS_PLANOS)
+  ativo           Boolean       @default(true)
+  criadoEm        DateTime      @default(now())
+  atualizadoEm    DateTime      @updatedAt
+  deletadoEm      DateTime?
+  
+  // Relacionamentos
+  planosAplicaveis  CupomPlano[]
+  usos              UsoCupom[]
+  
+  @@index([codigo])
+  @@index([ativo])
+  @@index([validoAte])
+}
+
+model CupomPlano {
+  id        String   @id @default(uuid())
+  cupomId   String
+  planoId   String
+  criadoEm  DateTime @default(now())
+  
+  cupom     Cupom    @relation(fields: [cupomId], references: [id])
+  plano     Plano    @relation(fields: [planoId], references: [id])
+  
+  @@unique([cupomId, planoId])
+}
+
+model UsoCupom {
+  id          String    @id @default(uuid())
+  cupomId     String
+  leadId      String?
+  valorOriginal Float
+  valorDesconto Float
+  valorFinal    Float
+  usadoEm     DateTime  @default(now())
+  
+  cupom       Cupom     @relation(fields: [cupomId], references: [id])
+  lead        Lead?     @relation(fields: [leadId], references: [id])
+  
+  @@index([cupomId])
+  @@index([leadId])
+}
+
+// ============================================================================
+// TABELAS DE LEADS E CLIENTES
+// ============================================================================
+
+model Lead {
+  id              String           @id @default(uuid())
+  nome            String?
+  telefone        String           @unique
+  email           String?
+  whatsappId      String?          @unique  // ID do WhatsApp
+  status          StatusLead       @default(NOVO)
+  temperatura     TemperaturaLead  @default(FRIO)
+  origem          String?          // Instagram, Facebook, Google, etc.
+  objetivoIngles  String?          // Trabalho, viagem, estudos
+  faixaEtaria     FaixaEtaria?
+  nivelIngles     NivelIngles?
+  observacoes     String?
+  criadoEm        DateTime         @default(now())
+  atualizadoEm    DateTime         @updatedAt
+  deletadoEm      DateTime?
+  
+  // Relacionamentos
+  conversas       Conversa[]
+  matriculas      Matricula[]
+  usosCupom       UsoCupom[]
+  agendamentos    Agendamento[]
+  historicoStatus HistoricoStatusLead[]
+  
+  @@index([telefone])
+  @@index([status])
+  @@index([temperatura])
+  @@index([criadoEm])
+}
+
+model HistoricoStatusLead {
+  id            String           @id @default(uuid())
+  leadId        String
+  statusAnterior StatusLead
+  statusNovo    StatusLead
+  motivo        String?
+  criadoEm      DateTime         @default(now())
+  
+  lead          Lead             @relation(fields: [leadId], references: [id])
+  
+  @@index([leadId])
+}
+
+// ============================================================================
+// TABELAS DE CONVERSAS (WHATSAPP)
+// ============================================================================
+
+model Conversa {
+  id              String    @id @default(uuid())
+  leadId          String
+  atribuidoAId    String?   // Usuário/Agente atribuído
+  whatsappChatId  String?   // ID da conversa no WhatsApp
+  iniciadaEm      DateTime  @default(now())
+  finalizadaEm    DateTime?
+  temperaturaFinal TemperaturaLead?
+  resumo          String?   // Resumo gerado pela IA
+  criadoEm        DateTime  @default(now())
+  atualizadoEm    DateTime  @updatedAt
+  
+  // Relacionamentos
+  lead            Lead      @relation(fields: [leadId], references: [id])
+  atribuidoA      Usuario?  @relation("AtribuidoA", fields: [atribuidoAId], references: [id])
+  mensagens       Mensagem[]
+  analises        AnaliseConversa[]
+  
+  @@index([leadId])
+  @@index([atribuidoAId])
+  @@index([iniciadaEm])
+}
+
+model Mensagem {
+  id              String          @id @default(uuid())
+  conversaId      String
+  whatsappMsgId   String?         @unique  // ID da mensagem no WhatsApp
+  tipo            TipoMensagem    @default(TEXTO)
+  direcao         DirecaoMensagem
+  conteudo        String          // Texto ou URL do mídia
+  mimeType        String?         // Para arquivos de mídia
+  status          StatusMensagem  @default(ENVIADA)
+  enviadaEm       DateTime        @default(now())
+  entregueEm      DateTime?
+  lidaEm          DateTime?
+  
+  // Metadados da IA
+  geradaPorIA     Boolean         @default(false)
+  promptUsado     String?         // Prompt que gerou a resposta
+  modeloUsado     String?         // gemini-flash, etc.
+  tokensUsados    Int?
+  
+  // Relacionamentos
+  conversa        Conversa        @relation(fields: [conversaId], references: [id])
+  
+  @@index([conversaId])
+  @@index([direcao])
+  @@index([enviadaEm])
+}
+
+model AnaliseConversa {
+  id              String           @id @default(uuid())
+  conversaId      String
+  temperatura     TemperaturaLead
+  motivoTemperatura String?
+  sentimento      String?          // Positivo, Neutro, Negativo
+  intencao        String?          // Agendar, Saber mais, Reclamação
+  proximoPasso    String?          // Sugestão do próximo passo
+  analisadaEm     DateTime         @default(now())
+  
+  conversa        Conversa         @relation(fields: [conversaId], references: [id])
+  
+  @@index([conversaId])
+}
+
+// ============================================================================
+// TABELAS DE AGENDAMENTOS
+// ============================================================================
+
+model Agendamento {
+  id              String    @id @default(uuid())
+  leadId          String
+  tipo            String    // Aula experimental, Reunião, Ligação
+  dataHora        DateTime
+  duracao         Int       @default(60)  // Em minutos
+  local           String?   // Presencial ou link da videochamada
+  observacoes     String?
+  confirmado      Boolean   @default(false)
+  cancelado       Boolean   @default(false)
+  motivoCancelamento String?
+  criadoEm        DateTime  @default(now())
+  atualizadoEm    DateTime  @updatedAt
+  
+  lead            Lead      @relation(fields: [leadId], references: [id])
+  
+  @@index([leadId])
+  @@index([dataHora])
+  @@index([confirmado])
+}
+
+// ============================================================================
+// TABELAS DE MATRÍCULAS
+// ============================================================================
+
+model Matricula {
+  id              String         @id @default(uuid())
+  leadId          String
+  planoId         String
+  formaPagamento  FormaPagamento
+  valorOriginal   Float
+  valorFinal      Float
+  cupomUsado      String?
+  dataInicio      DateTime
+  dataFim         DateTime?
+  ativa           Boolean        @default(true)
+  canceladaEm     DateTime?
+  motivoCancelamento String?
+  criadoEm        DateTime       @default(now())
+  atualizadoEm    DateTime       @updatedAt
+  
+  lead            Lead           @relation(fields: [leadId], references: [id])
+  plano           Plano          @relation(fields: [planoId], references: [id])
+  
+  @@index([leadId])
+  @@index([planoId])
+  @@index([ativa])
+}
+
+// ============================================================================
+// TABELAS DE AUDITORIA E LOGS
+// ============================================================================
+
+model Atividade {
+  id          String    @id @default(uuid())
+  usuarioId   String?
+  tipo        String    // CRIAR, ATUALIZAR, DELETAR, LOGIN, etc.
+  entidade    String    // Plano, Cupom, Lead, etc.
+  entidadeId  String?
+  descricao   String
+  dados       String?   // JSON com dados adicionais
+  ipAddress   String?
+  criadoEm    DateTime  @default(now())
+  
+  usuario     Usuario?  @relation(fields: [usuarioId], references: [id])
+  
+  @@index([usuarioId])
+  @@index([tipo])
+  @@index([entidade])
+  @@index([criadoEm])
+}
+
+model ConfiguracaoSistema {
+  id          String    @id @default(uuid())
+  chave       String    @unique
+  valor       String
+  tipo        String    @default("string")  // string, number, boolean, json
+  descricao   String?
+  criadoEm    DateTime  @default(now())
+  atualizadoEm DateTime @updatedAt
+  
+  @@index([chave])
+}
+
+// ============================================================================
+// TABELAS DE INTEGRAÇÃO WHATSAPP
+// ============================================================================
+
+model ConfiguracaoWhatsApp {
+  id              String    @id @default(uuid())
+  nome            String    // Nome da instância
+  numeroTelefone  String    @unique
+  apiKey          String?
+  webhookUrl      String?
+  webhookSecret   String?
+  ativo           Boolean   @default(true)
+  ultimaConexao   DateTime?
+  criadoEm        DateTime  @default(now())
+  atualizadoEm    DateTime  @updatedAt
+  
+  @@index([numeroTelefone])
+}
+
+model TemplateResposta {
+  id          String    @id @default(uuid())
+  nome        String    @unique
+  categoria   String    // Saudação, Preço, Dúvidas, etc.
+  conteudo    String
+  variaveis   String?   // JSON com variáveis disponíveis
+  ativo       Boolean   @default(true)
+  usosTotal   Int       @default(0)
+  criadoEm    DateTime  @default(now())
+  atualizadoEm DateTime @updatedAt
+  
+  @@index([categoria])
+  @@index([ativo])
+}
+
+================================================================================
+                    ESTRUTURA DE PASTAS RECOMENDADA
+================================================================================
+
+backend/
+├── prisma/
+│   ├── schema.prisma        # Schema do banco de dados
+│   ├── migrations/          # Histórico de migrations
+│   └── seed.py              # Script para popular dados iniciais
+├── app/
+│   ├── db/
+│   │   ├── __init__.py
+│   │   ├── client.py        # Cliente Prisma configurado
+│   │   └── seed.py          # Funções de seed
+│   ├── repositories/        # Camada de acesso a dados
+│   │   ├── __init__.py
+│   │   ├── base.py          # Repository base
+│   │   ├── plano_repository.py
+│   │   ├── cupom_repository.py
+│   │   ├── lead_repository.py
+│   │   ├── conversa_repository.py
+│   │   └── usuario_repository.py
+│   ├── services/            # Lógica de negócio
+│   │   ├── __init__.py
+│   │   ├── plano_service.py
+│   │   ├── cupom_service.py
+│   │   ├── lead_service.py
+│   │   ├── conversa_service.py
+│   │   └── auth_service.py
+│   ├── schema.py            # Schema GraphQL
+│   └── main.py              # Aplicação FastAPI
+├── requirements.txt
+└── docker-compose.yml
+
+================================================================================
+                    COMANDOS PRISMA
+================================================================================
+
+# Instalar Prisma para Python
+pip install prisma
+
+# Gerar cliente após alterar schema
+prisma generate
+
+# Criar nova migration
+prisma migrate dev --name nome_da_migration
+
+# Aplicar migrations em produção
+prisma migrate deploy
+
+# Visualizar banco de dados (GUI)
+prisma studio
+
+# Reset do banco (CUIDADO: apaga tudo!)
+prisma migrate reset
+
+================================================================================
+                    QUERIES COMUNS
+================================================================================
+
+# Buscar lead com conversas
+lead = await prisma.lead.find_unique(
+    where={"id": lead_id},
+    include={
+        "conversas": {
+            "include": {
+                "mensagens": True
+            }
+        }
+    }
+)
+
+# Listar planos ativos
+planos = await prisma.plano.find_many(
+    where={"ativo": True, "deletadoEm": None},
+    order_by={"criadoEm": "desc"}
+)
+
+# Buscar conversas de um lead
+conversas = await prisma.conversa.find_many(
+    where={"leadId": lead_id},
+    include={
+        "mensagens": {
+            "order_by": {"enviadaEm": "asc"}
+        },
+        "analises": True
+    }
+)
+
+# Criar mensagem
+mensagem = await prisma.mensagem.create(
+    data={
+        "conversaId": conversa_id,
+        "tipo": "TEXTO",
+        "direcao": "ENTRADA",
+        "conteudo": "Olá, gostaria de saber mais...",
+        "geradaPorIA": False
+    }
+)
+
+================================================================================
+                    VARIÁVEIS DE AMBIENTE (.env)
+================================================================================
+
+# Banco de Dados
+DATABASE_URL="file:./dev.db"
+
+# Para PostgreSQL em produção:
+# DATABASE_URL="postgresql://user:password@localhost:5432/agente_vendas"
+
+# Prisma
+PRISMA_LOG_QUERIES=true
+
+================================================================================
+                    SEED DE DADOS INICIAIS
+================================================================================
+
+O arquivo seed.py deve popular:
+
+1. Usuário admin padrão (admin@teste.com / 123456)
+2. Planos de exemplo (Individual Básico, Premium, Kids, etc.)
+3. Cupons de exemplo (BEMVINDO10, DESC20, etc.)
+4. Configurações do sistema
+5. Templates de resposta
+
+================================================================================
+                    BENEFÍCIOS DESTA ESTRUTURA
+================================================================================
+
+1. ESCALABILIDADE
+   - Fácil migrar de SQLite para PostgreSQL
+   - Schema versionado com migrations
+   
+2. TYPE-SAFETY
+   - Prisma gera tipos automaticamente
+   - Queries type-safe no Python
+   
+3. AUDITORIA
+   - Todas as ações são registradas
+   - Histórico de mudanças de status
+   
+4. FLEXIBILIDADE
+   - Soft delete para manter histórico
+   - Relacionamentos bem definidos
+   
+5. PERFORMANCE
+   - Índices otimizados
+   - Queries eficientes
+
+================================================================================
+                    PRÓXIMOS PASSOS
+================================================================================
+
+1. Instalar Prisma e dependências
+2. Criar arquivo schema.prisma
+3. Gerar cliente Prisma
+4. Criar migrations iniciais
+5. Implementar repositories
+6. Atualizar services para usar repositories
+7. Atualizar schema GraphQL
+8. Testar todas as operações
+9. Criar seed de dados
+
+================================================================================
+
+Com este banco de dados, o sistema poderá:
+- Persistir todos os planos e cupons
+- Salvar cada mensagem das conversas do WhatsApp
+- Rastrear o status de cada lead
+- Manter histórico completo de interações
+- Gerar relatórios e métricas
+- Escalar para produção facilmente
+
+================================================================================
+
